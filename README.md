@@ -6,12 +6,16 @@ MacBook Pro (Apple Silicon)에서 모든 CPU 코어 + Neural Engine(Vision)으�
 
 ## 설치
 
+**터미널**(Spotlight에서 `터미널` 검색)을 열고 아래 두 줄을 그대로 복사해 붙여넣으세요.
+
 ```bash
-git clone <이 저장소> orgalbum && cd orgalbum
-./install.sh          # .venv 생성, ~/.local/bin/orgalbum 링크
+git clone https://github.com/DevChrisGi/orgalbum.git ~/orgalbum
+cd ~/orgalbum && ./install.sh
 ```
 
-Python 3.9 이상 필요 (`brew install python` 권장). HEIC, 사진 앱 연동, Vision AI 분석이 모두 함께 설치됩니다.
+- 처음 `git` 이나 `python3` 를 쓰면 macOS가 "개발자 도구를 설치하시겠습니까?" 창을 띄웁니다 → **설치**를 누르고, 끝나면 위 명령을 다시 실행하세요.
+- 설치가 끝나면 터미널을 한 번 닫았다 열고 `orgalbum --help` 로 확인합니다.
+- 업데이트: `cd ~/orgalbum && git pull && ./install.sh`
 
 ## 사용법
 
