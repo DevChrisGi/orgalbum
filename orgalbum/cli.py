@@ -105,7 +105,7 @@ def cmd_apply(args) -> int:
     plan = load_json(plan_path)
     run_dir = os.path.dirname(plan_path)
     if plan.get("mode") == "photos":
-        return _photos_apply(plan, args.album, run_dir)
+        return _photos_apply(plan, args.album, run_dir, args.album_only)
     if os.path.exists(os.path.join(run_dir, "manifest.json")):
         log("이 계획은 이미 실행되었습니다 (manifest.json 존재).")
         return 1
@@ -122,10 +122,24 @@ def cmd_undo(args) -> int:
     return 0
 
 
-def _photos_apply(plan: dict, album: str, run_dir: str) -> int:
-    from .photos_lib import add_to_album
+def _photos_apply(plan: dict, album: str, run_dir: str, album_only: bool = False) -> int:
+    from .photos_lib import add_to_album, delete_photos
 
     uuids = [r["uuid"] for g in plan["groups"] for r in g["remove"] if r.get("uuid") and not r.get("favorite")]
+    if os.path.exists(os.path.join(run_dir, "photos_deleted.json")):
+        log("이 계획은 이미 실행되었습니다.")
+        return 1
+    if not album_only:
+        log(f"사진 앱에서 {len(uuids)}장 삭제 중...")
+        try:
+            n = delete_photos(uuids, log=log)
+            if n:
+                save_json({"deleted": n, "uuids": uuids}, os.path.join(run_dir, "photos_deleted.json"))
+                log(f"  삭제됨: {n}장 ('최근 삭제된 항목'에서 30일간 복구 가능)")
+                return 0
+        except RuntimeError as e:
+            log(f"  직접 삭제 불가: {e}")
+        log("  대신 정리 대상을 앨범에 모읍니다.")
     log(f"Photos 앨범 '{album}' 에 {len(uuids)}장 추가 중...")
     n = add_to_album(uuids, album, log=log)
     save_json({"album": album, "added": n, "uuids": uuids}, os.path.join(run_dir, "photos_applied.json"))
@@ -163,7 +177,7 @@ def cmd_photos(args) -> int:
     if args.dry_run:
         log(f"미리보기 모드. 실행하려면: orgalbum apply \"{plan_path}\"")
         return 0
-    rc = _photos_apply(plan, args.album, run_dir)
+    rc = _photos_apply(plan, args.album, run_dir, args.album_only)
     log(f"완료 ({time.time() - t0:.0f}초)")
     return rc
 
@@ -206,15 +220,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--trash", action="store_true")
     p.add_argument("--no-sidecars", action="store_true")
     p.add_argument("--album", default=None, help="(Photos 모드) 앨범 이름")
+    p.add_argument("--album-only", action="store_true", help="(Photos 모드) 삭제 대신 앨범에 모으기만")
     p.set_defaults(func=cmd_apply)
 
     p = sub.add_parser("undo", help="정리 되돌리기 (실행 폴더 또는 manifest.json)")
     p.add_argument("target")
     p.set_defaults(func=cmd_undo)
 
-    p = sub.add_parser("photos", help="macOS 사진 앱 라이브러리 정리 (정리 대상을 앨범에 모음)")
+    p = sub.add_parser("photos", help="macOS 사진 앱 라이브러리 정리 (일괄 삭제, 확인창 1회)")
     p.add_argument("--library", help="라이브러리 경로 (기본: 시스템 사진 라이브러리)")
-    p.add_argument("--album", default=None, help="정리 대상을 모을 앨범 이름")
+    p.add_argument("--album-only", action="store_true", help="삭제하지 않고 정리 대상을 앨범에 모으기만")
+    p.add_argument("--album", default=None, help="--album-only 또는 삭제 실패 시 사용할 앨범 이름")
     _common(p)
     p.set_defaults(func=cmd_photos)
     return ap

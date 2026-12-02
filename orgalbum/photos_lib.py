@@ -1,9 +1,10 @@
 """macOS '사진(Photos)' 앱 라이브러리 지원.
 
 - 읽기: osxphotos 로 라이브러리 DB 를 직접 읽는다 (Photos 앱을 건드리지 않음).
-- 정리: Photos 는 외부 프로그램의 직접 삭제를 허용하지 않으므로, 정리 대상을
-  AppleScript 로 전용 앨범에 모아 둔다. 앨범에서 ⌘A → ⌘⌫ 하면 라이브러리에서 삭제
-  ('최근 삭제된 항목'에 30일 보관)된다.
+- 삭제: Apple 공식 PhotoKit API(PHAssetChangeRequest.deleteAssets)로 한 번에 삭제.
+  macOS 가 "N장을 삭제하시겠습니까?" 확인창을 한 번 띄운다 (Apple 정책상 생략 불가).
+  삭제된 사진은 '최근 삭제된 항목'에 30일 보관된다.
+- 대안(--album-only): 정리 대상을 AppleScript 로 앨범에 모으기만 한다.
 """
 
 from __future__ import annotations
@@ -125,3 +126,89 @@ def add_to_album(uuids: List[str], album: str = DEFAULT_ALBUM, log=print) -> int
         except ValueError:
             pass
     return added
+
+
+def _wait_runloop(done, timeout: float) -> bool:
+    import time
+
+    from Foundation import NSDate, NSRunLoop
+
+    end = time.time() + timeout
+    while not done.is_set() and time.time() < end:
+        NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.1))
+    return done.is_set()
+
+
+def _photokit():
+    try:
+        import Photos  # pyobjc-framework-Photos
+        return Photos
+    except ImportError:
+        raise RuntimeError(
+            "PhotoKit 모듈이 없습니다: pip install pyobjc-framework-Photos  (install.sh 가 자동 설치)"
+        )
+
+
+def _authorize(Photos, log=print) -> bool:
+    import threading
+
+    level = Photos.PHAccessLevelReadWrite
+    status = Photos.PHPhotoLibrary.authorizationStatusForAccessLevel_(level)
+    if status == Photos.PHAuthorizationStatusAuthorized:
+        return True
+    if status == Photos.PHAuthorizationStatusNotDetermined:
+        log("  사진 접근 권한을 요청합니다. 뜨는 창에서 '허용'을 눌러 주세요.")
+        done = threading.Event()
+        result = {}
+
+        def handler(st):
+            result["st"] = st
+            done.set()
+
+        Photos.PHPhotoLibrary.requestAuthorizationForAccessLevel_handler_(level, handler)
+        _wait_runloop(done, 300)
+        if result.get("st") == Photos.PHAuthorizationStatusAuthorized:
+            return True
+    log("  사진 접근 권한이 없습니다. 시스템 설정 > 개인정보 보호 및 보안 > 사진 에서")
+    log("  터미널(또는 사용하는 터미널 앱)을 '전체 접근'으로 허용한 뒤 다시 실행하세요.")
+    return False
+
+
+def delete_photos(uuids: List[str], log=print) -> int:
+    """PhotoKit 으로 일괄 삭제. 확인창은 묶음당 한 번 (기본: 전체를 한 묶음)."""
+    if sys.platform != "darwin":
+        raise RuntimeError("사진 앱 삭제는 macOS 에서만 가능합니다.")
+    import threading
+
+    Photos = _photokit()
+    if not _authorize(Photos, log):
+        return 0
+    ids = [u if "/" in u else f"{u}/L0/001" for u in uuids]
+    deleted = 0
+    batch_size = 10000
+    for i in range(0, len(ids), batch_size):
+        batch = ids[i:i + batch_size]
+        assets = Photos.PHAsset.fetchAssetsWithLocalIdentifiers_options_(batch, None)
+        n = assets.count()
+        if n == 0:
+            continue
+        if n < len(batch):
+            log(f"  {len(batch) - n}장은 라이브러리에서 찾지 못해 건너뜁니다.")
+        log(f"  {n}장 삭제 요청 — 뜨는 확인창에서 '삭제'를 한 번 눌러 주세요.")
+        done = threading.Event()
+        result = {}
+
+        def change():
+            Photos.PHAssetChangeRequest.deleteAssets_(assets)
+
+        def completion(ok, err):
+            result["ok"], result["err"] = ok, err
+            done.set()
+
+        Photos.PHPhotoLibrary.sharedPhotoLibrary().performChanges_completionHandler_(change, completion)
+        _wait_runloop(done, 3600)
+        if result.get("ok"):
+            deleted += n
+        else:
+            log(f"  삭제되지 않음: {result.get('err') or '시간 초과'} (확인창에서 취소했을 수 있음)")
+    return deleted

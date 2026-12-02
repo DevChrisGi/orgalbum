@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-photos = ["osxphotos>=0.68"]
+photos = ["osxphotos>=0.68", "pyobjc-framework-Photos>=10; sys_platform == 'darwin'"]
 dev = ["pytest>=7"]
 
 [project.scripts]
