@@ -30,6 +30,8 @@ def write_report(plan: dict, out_dir: str, workers: Optional[int] = None, title:
     for g in plan["groups"]:
         for it in [g["keep"]] + g["remove"]:
             jobs.append((it["path"], os.path.join(thumbs_dir, _thumb_name(it["path"]))))
+    for j in plan.get("junk", []):
+        jobs.append((j["item"]["path"], os.path.join(thumbs_dir, _thumb_name(j["item"]["path"]))))
     if jobs:
         os.makedirs(thumbs_dir, exist_ok=True)
         if len(jobs) < 16 or workers == 1:
@@ -47,7 +49,7 @@ def write_report(plan: dict, out_dir: str, workers: Optional[int] = None, title:
     e = html.escape
 
     def card(it: dict, keep: bool) -> str:
-        meta = f'{it["width"]}×{it["height"]} · {human_bytes(it["size"])} · 선명도 {it["sharp"]}'
+        meta = f'{it["width"]}×{it["height"]} · {human_bytes(it["size"])} · 초점 {it.get("focus", "")}'
         if it.get("taken"):
             meta += f' · {it["taken"]}'
         cls = "keep" if keep else "rm"
@@ -68,6 +70,14 @@ def write_report(plan: dict, out_dir: str, workers: Optional[int] = None, title:
             + "</div></section>"
         )
 
+    if plan.get("junk"):
+        rows.append(
+            '<section><h3>의미 없는 사진 후보</h3><div class="row">'
+            + "".join(card(dict(j["item"], name=j["item"]["name"] + " — " + ", ".join(j["reasons"])), False)
+                      for j in plan["junk"])
+            + "</div></section>"
+        )
+
     doc = f"""<!doctype html><html lang="ko"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{e(title)}</title>
@@ -82,7 +92,7 @@ figure{{margin:0;width:240px}} img{{width:240px;height:240px;object-fit:contain;
 </style>
 <h1>{e(title)}</h1>
 <p>그룹 {s["groups"]}개 (완전 중복 {s["exact_groups"]}, 유사 {s["similar_groups"]}) ·
-정리 대상 {s["remove_count"]}장 · {human_bytes(s["remove_bytes"])}</p>
+의미 없는 사진 {s.get("junk_count", 0)}장 · 정리 대상 {s["remove_count"]}장 · {human_bytes(s["remove_bytes"])}</p>
 <p><small>초록 = 남김, 빨강 = 정리 대상. 경로는 정리 전 위치입니다.</small></p>
 {''.join(rows)}
 </html>"""

@@ -15,7 +15,7 @@ echo "Python: $($PY --version)"
 $PY -m venv .venv
 .venv/bin/pip install -q --upgrade pip
 if [ "$(uname)" = "Darwin" ]; then
-  .venv/bin/pip install -q -e ".[photos]" || .venv/bin/pip install -q -e .
+  .venv/bin/pip install -q -e ".[photos,ai]" || .venv/bin/pip install -q -e ".[ai]" || .venv/bin/pip install -q -e .
 else
   .venv/bin/pip install -q -e .
 fi

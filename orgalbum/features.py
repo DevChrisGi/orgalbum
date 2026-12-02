@@ -18,7 +18,7 @@ from typing import Optional
 import numpy as np
 from PIL import Image, ImageOps
 
-FEATURE_VERSION = 2
+FEATURE_VERSION = 3
 ANALYSIS_EDGE = 1024  # 선명도 계산 시 긴 변을 이 크기로 맞춘다
 
 Image.MAX_IMAGE_PIXELS = 400_000_000
@@ -73,18 +73,56 @@ def dhash(gray: Image.Image) -> int:
     return _bits_to_int(a[:, 1:] > a[:, :-1])
 
 
-def sharpness(gray: Image.Image) -> float:
+def _resize_long(gray: Image.Image, edge: int) -> Image.Image:
     w, h = gray.size
-    scale = ANALYSIS_EDGE / max(w, h)
+    scale = edge / max(w, h)
     if abs(scale - 1) > 1e-3:
         gray = gray.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.BILINEAR)
-    g = np.asarray(gray, dtype=np.float32)
+    return gray
+
+
+def _laplacian(g: np.ndarray) -> np.ndarray:
+    return g[:-2, 1:-1] + g[2:, 1:-1] + g[1:-1, :-2] + g[1:-1, 2:] - 4.0 * g[1:-1, 1:-1]
+
+
+def sharpness(gray: Image.Image) -> float:
+    g = np.asarray(_resize_long(gray, ANALYSIS_EDGE), dtype=np.float32)
     if g.shape[0] < 3 or g.shape[1] < 3:
         return 0.0
-    lap = (
-        g[:-2, 1:-1] + g[2:, 1:-1] + g[1:-1, :-2] + g[1:-1, 2:] - 4.0 * g[1:-1, 1:-1]
+    return float(_laplacian(g).var())
+
+
+def quality_stats(gray: Image.Image) -> dict:
+    """선명도/초점/노출 지표.
+    - focus: 8x8 타일 중 가장 선명한 상위 25% 타일의 라플라시안 분산 평균
+      (배경 흐림(보케)이 있어도 피사체가 선명하면 높게 나온다)
+    - tile_max: 가장 선명한 타일 값 (이것조차 낮으면 사진 전체가 흔들림/초점 없음)
+    - exposure: 0~1, 검게 뭉개지거나 하얗게 날아간 영역이 많을수록 낮음
+    """
+    g = np.asarray(_resize_long(gray, ANALYSIS_EDGE), dtype=np.float32)
+    out = {"sharp": 0.0, "focus": 0.0, "tile_max": 0.0}
+    if g.shape[0] >= 16 and g.shape[1] >= 16:
+        lap = _laplacian(g)
+        out["sharp"] = float(lap.var())
+        h, w = lap.shape
+        ty, tx = h // 8, w // 8
+        tiles = lap[: ty * 8, : tx * 8].reshape(8, ty, 8, tx).swapaxes(1, 2).reshape(64, -1)
+        tv = np.sort(tiles.var(axis=1))[::-1]
+        out["focus"] = float(tv[:16].mean())
+        out["tile_max"] = float(tv[0])
+    mean = float(g.mean())
+    dark = float((g < 16).mean())
+    bright = float((g > 240).mean())
+    out.update(
+        luma=round(mean, 2),
+        luma_std=round(float(g.std()), 2),
+        p1=float(np.percentile(g, 1)),
+        p99=float(np.percentile(g, 99)),
+        exposure=round(max(0.0, 1.0 - 1.5 * (max(0.0, dark - 0.05) + max(0.0, bright - 0.05))), 3),
     )
-    return float(lap.var())
+    for k in ("sharp", "focus", "tile_max"):
+        out[k] = round(out[k], 3)
+    return out
 
 
 def _parse_exif_dt(value) -> Optional[float]:
@@ -171,9 +209,9 @@ def analyze_bytes(data: bytes, decode: bool = True) -> dict:
         phash=format(phash(gray), "016x"),
         dhash=format(dhash(gray), "016x"),
         color=color.tobytes().hex(),
-        sharp=round(sharpness(gray), 3),
         taken=taken,
     )
+    out.update(quality_stats(gray))
     return out
 
 

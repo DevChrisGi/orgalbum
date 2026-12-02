@@ -67,21 +67,57 @@ def exact_rank(it: Item):
     )
 
 
-def quality_scores(items: List[Item]) -> List[float]:
-    """그룹 내부 상대 점수: 해상도, 선명도, 파일 크기, 메타데이터."""
-    mx_px = max((i.pixels for i in items), default=0) or 1
-    mx_sh = max((i.sharp for i in items), default=0) or 1
-    mx_sz = max((i.size for i in items), default=0) or 1
+def _rel(vals: List[Optional[float]]) -> List[Optional[float]]:
+    """그룹 내 상대값 0~1 (최댓값 기준). 값이 없으면 None."""
+    present = [v for v in vals if v is not None]
+    mx = max(present, default=0) or 1
+    return [None if v is None else max(0.0, v) / mx for v in vals]
+
+
+def _minmax(vals: List[Optional[float]]) -> List[Optional[float]]:
+    present = [v for v in vals if v is not None]
+    if not present:
+        return [None] * len(vals)
+    lo, hi = min(present), max(present)
+    if hi - lo < 1e-9:
+        return [1.0 if v is not None else None for v in vals]
+    return [None if v is None else (v - lo) / (hi - lo) for v in vals]
+
+
+# (이름, 가중치) - 값이 없는 항목은 빼고 나머지 가중치로 정규화
+WEIGHTS = {"res": 0.25, "focus": 0.25, "face": 0.25, "aesthetic": 0.15, "exposure": 0.10, "size": 0.05}
+
+
+def score_breakdown(items: List[Item]) -> List[dict]:
+    """그룹 내부 상대 점수 구성요소."""
+    n = len(items)
+    comp = {
+        "res": _rel([float(i.pixels) for i in items]),
+        "focus": _rel([i.focus or i.sharp for i in items]),
+        "exposure": [i.exposure for i in items],
+        "size": _rel([float(i.size) for i in items]),
+        "aesthetic": _minmax([i.aesthetic for i in items]),
+        "face": [None] * n,
+    }
+    if any((i.faces or 0) > 0 and i.face_q is not None for i in items):
+        # 누군가 얼굴이 잘 나온 컷이 있으면, 얼굴이 안 잡힌 컷(고개 돌림/가림)은 0점
+        fq = [(i.face_q if (i.faces or 0) > 0 and i.face_q is not None else 0.0) for i in items]
+        comp["face"] = _minmax(fq)
     out = []
-    for i in items:
-        s = (
-            0.45 * (i.pixels / mx_px)
-            + 0.40 * (i.sharp / mx_sh)
-            + 0.15 * (i.size / mx_sz)
-            + (0.03 if i.taken else 0)
-            - (0.05 if looks_like_copy(i) else 0)
-            + (10.0 if i.favorite else 0)
-        )
+    for k in range(n):
+        parts = {name: comp[name][k] for name in WEIGHTS if comp[name][k] is not None}
+        wsum = sum(WEIGHTS[name] for name in parts) or 1
+        out.append({"parts": parts, "base": sum(WEIGHTS[name] * v for name, v in parts.items()) / wsum})
+    return out
+
+
+def quality_scores(items: List[Item]) -> List[float]:
+    """베스트 컷 점수: 해상도, 초점(피사체 기준), 얼굴 품질(눈 감음 등), 미적 점수, 노출, 용량."""
+    out = []
+    for it, b in zip(items, score_breakdown(items)):
+        s = b["base"] + (0.02 if it.taken else 0) - (0.05 if looks_like_copy(it) else 0)
+        if it.favorite:
+            s += 10.0
         out.append(s)
     return out
 
@@ -137,7 +173,9 @@ def _find(parent: List[int], x: int) -> int:
     return x
 
 
-def find_groups(items: List[Item], th: Thresholds, exact_only: bool = False, chunk: int = 256) -> List[Group]:
+def find_groups(items: List[Item], th: Thresholds, exact_only: bool = False, chunk: int = 256,
+                enrich=None) -> List[Group]:
+    """enrich: 유사 후보 사진 목록을 받아 추가 분석(Vision 등)을 채우는 콜백. 베스트 컷 선택 전에 호출."""
     groups: List[Group] = []
 
     # 1) 완전 중복 (바이트 해시 / Photos fingerprint)
@@ -184,9 +222,10 @@ def find_groups(items: List[Item], th: Thresholds, exact_only: bool = False, chu
     for i in range(n):
         comps.setdefault(_find(parent, i), []).append(i)
 
-    for idxs in comps.values():
-        if len(idxs) < 2:
-            continue
+    multi = [idxs for idxs in comps.values() if len(idxs) >= 2]
+    if enrich and multi:
+        enrich([cand[i] for idxs in multi for i in idxs])
+    for idxs in multi:
         # 연쇄 연결(A~B~C 이지만 A≁C) 방지: 베스트 컷을 리더로 하는 리더 클러스터링
         scores = quality_scores([cand[i] for i in idxs])
         order = [idx for _, idx in sorted(zip(scores, idxs), key=lambda x: (-x[0], cand[x[1]].path))]

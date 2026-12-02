@@ -42,7 +42,20 @@ class Item:
     dhash: Optional[int] = None
     color: Optional[bytes] = None
     sharp: float = 0.0
+    focus: float = 0.0
+    tile_max: float = 0.0
+    luma: Optional[float] = None
+    luma_std: Optional[float] = None
+    p1: Optional[float] = None
+    p99: Optional[float] = None
+    exposure: float = 1.0
     taken: Optional[float] = None
+    # macOS Vision / Photos 분석 (있을 때만)
+    faces: Optional[int] = None
+    face_q: Optional[float] = None
+    aesthetic: Optional[float] = None  # -1 ~ 1
+    utility: Optional[bool] = None
+    screenshot: bool = False
     error: Optional[str] = None
     # Photos 라이브러리 모드 전용
     uuid: Optional[str] = None
@@ -71,6 +84,12 @@ class Item:
         self.dhash = int(f["dhash"], 16) if f.get("dhash") else None
         self.color = bytes.fromhex(f["color"]) if f.get("color") else None
         self.sharp = float(f.get("sharp") or 0.0)
+        self.focus = float(f.get("focus") or 0.0)
+        self.tile_max = float(f.get("tile_max") or 0.0)
+        for k in ("luma", "luma_std", "p1", "p99"):
+            if f.get(k) is not None:
+                setattr(self, k, float(f[k]))
+        self.exposure = float(f["exposure"]) if f.get("exposure") is not None else 1.0
         if f.get("taken") is not None:
             self.taken = float(f["taken"])
         self.error = f.get("error")
@@ -85,24 +104,26 @@ def default_cache_path() -> str:
 
 
 class Cache:
-    def __init__(self, path: Optional[str]):
+    def __init__(self, path: Optional[str], table: str = "features", version: int = features.FEATURE_VERSION):
         self.db = None
+        self.table = table
+        self.version = version
         if not path:
             return
         os.makedirs(os.path.dirname(path), exist_ok=True)
         self.db = sqlite3.connect(path)
         self.db.execute(
-            "CREATE TABLE IF NOT EXISTS features (path TEXT PRIMARY KEY, size INTEGER,"
+            f"CREATE TABLE IF NOT EXISTS {table} (path TEXT PRIMARY KEY, size INTEGER,"
             " mtime_ns INTEGER, ver INTEGER, data TEXT)"
         )
 
-    def get(self, path: str, size: int, mtime_ns: int, need_decode: bool) -> Optional[dict]:
+    def get(self, path: str, size: int, mtime_ns: int, need_decode: bool = False) -> Optional[dict]:
         if not self.db:
             return None
         row = self.db.execute(
-            "SELECT size, mtime_ns, ver, data FROM features WHERE path=?", (path,)
+            f"SELECT size, mtime_ns, ver, data FROM {self.table} WHERE path=?", (path,)
         ).fetchone()
-        if not row or row[0] != size or row[1] != mtime_ns or row[2] != features.FEATURE_VERSION:
+        if not row or row[0] != size or row[1] != mtime_ns or row[2] != self.version:
             return None
         data = json.loads(row[3])
         if need_decode and "phash" not in data and "error" not in data:
@@ -113,8 +134,8 @@ class Cache:
         if not self.db:
             return
         self.db.executemany(
-            "INSERT OR REPLACE INTO features (path, size, mtime_ns, ver, data) VALUES (?,?,?,?,?)",
-            [(p, s, m, features.FEATURE_VERSION, json.dumps(d)) for p, s, m, d in rows],
+            f"INSERT OR REPLACE INTO {self.table} (path, size, mtime_ns, ver, data) VALUES (?,?,?,?,?)",
+            [(p, s, m, self.version, json.dumps(d)) for p, s, m, d in rows],
         )
         self.db.commit()
 

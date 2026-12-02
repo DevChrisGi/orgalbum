@@ -64,6 +64,13 @@ def load_library_items(library: Optional[str], workers: Optional[int], cache_pat
             taken=taken,
             exact_key=getattr(p, "fingerprint", None) or None,
         )
+        it.screenshot = bool(getattr(p, "screenshot", False))
+        try:
+            sc = getattr(p, "score", None)
+            if sc is not None and getattr(sc, "overall", None) is not None:
+                it.aesthetic = float(sc.overall)  # 사진 앱 자체 AI 점수
+        except Exception:
+            pass
         it.extra = {
             "original": is_original,
             "width": int(getattr(p, "original_width", 0) or p.width or 0),

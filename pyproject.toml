@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "orgalbum"
-version = "1.0.0"
+version = "1.1.0"
 description = "중복/유사 사진을 찾아 자동으로 정리하는 macOS용 CLI"
 requires-python = ">=3.9"
 dependencies = [
@@ -15,6 +15,7 @@ dependencies = [
 
 [project.optional-dependencies]
 photos = ["osxphotos>=0.68", "pyobjc-framework-Photos>=10; sys_platform == 'darwin'"]
+ai = ["pyobjc-framework-Vision>=10; sys_platform == 'darwin'"]
 dev = ["pytest>=7"]
 
 [project.scripts]

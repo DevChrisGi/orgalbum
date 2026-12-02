@@ -17,54 +17,85 @@ from .scanner import SIDECAR_EXTS, Item
 PLAN_VERSION = 1
 
 
-def item_to_dict(it: Item) -> dict:
+def item_to_dict(it: Item, parts: Optional[dict] = None) -> dict:
     d = {
         "path": it.path,
         "name": it.display_name,
         "size": it.size,
         "width": it.width,
         "height": it.height,
-        "sharp": round(it.sharp, 1),
+        "focus": round(it.focus or it.sharp, 1),
+        "exposure": round(it.exposure, 2),
         "taken": datetime.fromtimestamp(it.taken).strftime("%Y-%m-%d %H:%M:%S") if it.taken else None,
     }
+    if it.faces is not None:
+        d["faces"] = it.faces
+    if it.face_q is not None:
+        d["face_q"] = round(it.face_q, 3)
+    if it.aesthetic is not None:
+        d["aesthetic"] = round(it.aesthetic, 3)
+    if parts is not None:
+        d["score"] = {k: round(v, 3) for k, v in parts.items()}
     if it.uuid:
         d["uuid"] = it.uuid
         d["favorite"] = it.favorite
     return d
 
 
-def build_plan(groups: List[Group], root: str, mode: str, settings: dict) -> dict:
+def summarize(plan: dict) -> dict:
+    groups, junk = plan["groups"], plan.get("junk", [])
+    removes = [r for g in groups for r in g["remove"]] + [j["item"] for j in junk]
+    plan["summary"] = {
+        "groups": len(groups),
+        "exact_groups": sum(g["kind"] == "exact" for g in groups),
+        "similar_groups": sum(g["kind"] == "similar" for g in groups),
+        "junk_count": len(junk),
+        "remove_count": len(removes),
+        "remove_bytes": sum(r["size"] for r in removes),
+    }
+    return plan
+
+
+def build_plan(groups: List[Group], root: str, mode: str, settings: dict,
+               junk: Optional[List[Tuple[Item, List[str]]]] = None) -> dict:
+    from .grouping import score_breakdown
+
     out_groups = []
     for g in groups:
         remove = [r for r in g.remove if not r.favorite]  # 즐겨찾기는 절대 지우지 않는다
         if not remove:
             continue
+        members = [g.keeper] + remove
+        parts = [b["parts"] for b in score_breakdown(members)] if g.kind == "similar" else [None] * len(members)
         out_groups.append(
             {
                 "kind": g.kind,
                 "distance": g.max_distance,
-                "keep": item_to_dict(g.keeper),
-                "remove": [item_to_dict(r) for r in remove],
+                "keep": item_to_dict(g.keeper, parts[0]),
+                "remove": [item_to_dict(r, p) for r, p in zip(remove, parts[1:])],
             }
         )
-    out_groups.sort(key=lambda g: (g["kind"] != "exact", g["keep"]["path"]))
-    n_remove = sum(len(g["remove"]) for g in out_groups)
-    bytes_remove = sum(r["size"] for g in out_groups for r in g["remove"])
-    return {
+    out_groups.sort(key=lambda g: (g["kind"] != "exact", g["keep"]["taken"] or "", g["keep"]["path"]))
+    removed = {r["path"] for g in out_groups for r in g["remove"]}
+    out_junk = [
+        {"item": item_to_dict(it), "reasons": reasons}
+        for it, reasons in (junk or [])
+        if it.path not in removed and not it.favorite
+    ]
+    out_junk.sort(key=lambda j: (j["item"]["taken"] or "", j["item"]["path"]))
+    return summarize({
         "version": PLAN_VERSION,
         "created": datetime.now().isoformat(timespec="seconds"),
         "mode": mode,
         "root": root,
         "settings": settings,
-        "summary": {
-            "groups": len(out_groups),
-            "exact_groups": sum(g["kind"] == "exact" for g in out_groups),
-            "similar_groups": sum(g["kind"] == "similar" for g in out_groups),
-            "remove_count": n_remove,
-            "remove_bytes": bytes_remove,
-        },
         "groups": out_groups,
-    }
+        "junk": out_junk,
+    })
+
+
+def removal_list(plan: dict) -> List[dict]:
+    return [r for g in plan["groups"] for r in g["remove"]] + [j["item"] for j in plan.get("junk", [])]
 
 
 def save_json(obj: dict, path: str) -> None:
@@ -167,7 +198,7 @@ def apply_plan(plan: dict, run_dir: str, use_trash: bool = False, with_sidecars:
     root = plan["root"]
     removed_dir = os.path.join(run_dir, "removed")
     # 최종적으로 남는 사진 (완전 중복의 대표본이 유사 그룹에서 정리될 수 있으므로 차집합)
-    remove_paths = {r["path"] for g in plan["groups"] for r in g["remove"]}
+    remove_paths = {r["path"] for r in removal_list(plan)}
     keep_paths = {g["keep"]["path"] for g in plan["groups"]} - remove_paths
     moves: List[Dict] = []
     skipped: List[Dict] = []
@@ -209,6 +240,19 @@ def apply_plan(plan: dict, run_dir: str, use_trash: bool = False, with_sidecars:
                         plan_move(s, gi)
             except OSError as e:
                 skipped.append({"group": gi, "reason": f"이동 실패: {e}", "path": src})
+
+    for j in plan.get("junk", []):
+        src = j["item"]["path"]
+        if src in keep_paths or not os.path.exists(src):
+            skipped.append({"group": None, "reason": "이미 없음" if not os.path.exists(src) else "남길 사진", "path": src})
+            continue
+        try:
+            plan_move(src, -1)
+            for s_ in (_sidecars(src, keep_paths) if with_sidecars else []):
+                if os.path.exists(s_):
+                    plan_move(s_, -1)
+        except OSError as e:
+            skipped.append({"group": None, "reason": f"이동 실패: {e}", "path": src})
 
     trashed: List[str] = []
     if trash_list:

@@ -102,7 +102,7 @@ def test_time_window_unlimited_groups_misc(album):
 
 def test_clean_and_undo(album, tmp_path):
     before = sorted(str(p.relative_to(album)) for p in album.rglob("*") if p.is_file())
-    rc = cli.main(["clean", str(album), "--workers", "1", "--no-cache"])
+    rc = cli.main(["clean", str(album), "--workers", "1", "--no-cache", "--auto"])
     assert rc == 0
     after = sorted(str(p.relative_to(album)) for p in album.rglob("*") if p.is_file() and "_orgalbum" not in p.parts)
     assert "trip/IMG_0003.jpg" not in after
@@ -131,7 +131,7 @@ def test_dry_run_then_apply(album):
 
 
 def test_exact_only(album):
-    cli.main(["clean", str(album), "--workers", "1", "--no-cache", "--exact-only", "--no-report"])
+    cli.main(["clean", str(album), "--workers", "1", "--no-cache", "--exact-only", "--no-report", "--auto"])
     assert not (album / "backup/IMG_0001 (1).jpg").exists()
     assert (album / "kakao/received.jpg").exists()
     assert (album / "trip/IMG_0003.jpg").exists()
